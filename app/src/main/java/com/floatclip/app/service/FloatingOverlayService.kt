@@ -18,6 +18,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -26,6 +27,7 @@ import android.view.animation.DecelerateInterpolator
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import com.floatclip.app.ClipboardCaptureActivity
 import com.floatclip.app.MainActivity
 import com.floatclip.app.R
 import com.floatclip.app.data.FloatClipRepository
@@ -36,6 +38,7 @@ import com.floatclip.app.ui.overlay.PopupPanelContent
 import com.floatclip.app.util.FloatClipSettings
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,7 +50,12 @@ class FloatingOverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private lateinit var repository: FloatClipRepository
 
-    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val serviceScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main + CoroutineExceptionHandler { _, error ->
+            // A database hiccup must never force-close the overlay.
+            Log.e(TAG, "FloatClip background work failed", error)
+        }
+    )
 
     private var bubbleView: OverlayComposeView? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
@@ -72,7 +80,15 @@ class FloatingOverlayService : Service() {
         repository = FloatClipRepository(this)
 
         createNotificationChannel()
-        startForegroundCompat()
+        if (!startForegroundCompat()) {
+            Toast.makeText(
+                this,
+                "FloatClip could not start its foreground service",
+                Toast.LENGTH_LONG
+            ).show()
+            stopSelf()
+            return
+        }
         FloatClipSettings.setServiceRunning(this, true)
 
         serviceScope.launch {
@@ -99,6 +115,12 @@ class FloatingOverlayService : Service() {
                 return START_NOT_STICKY
             }
             ACTION_UPDATE_SETTINGS -> applyBubbleSettings()
+            ACTION_SHOW_POPUP -> {
+                if (bubbleView == null && Settings.canDrawOverlays(this)) {
+                    showBubble()
+                }
+                showPopup()
+            }
             else -> {
                 if (bubbleView == null && Settings.canDrawOverlays(this)) {
                     showBubble()
@@ -332,27 +354,26 @@ class FloatingOverlayService : Service() {
     }
 
     private fun togglePopup() {
-        if (popupView == null) {
-            captureCurrentClipboard()
-            showPopup()
-        } else {
+        if (popupView != null) {
             closePopup()
+            return
         }
-    }
 
-    private fun captureCurrentClipboard() {
-        val clipboard = getSystemService(ClipboardManager::class.java)
-        val text = clipboard?.primaryClip
-            ?.takeIf { it.itemCount > 0 }
-            ?.getItemAt(0)
-            ?.coerceToText(this)
-            ?.toString()
-
-        if (!text.isNullOrBlank()) {
-            serviceScope.launch {
-                repository.captureClipboardText(text)
+        // Android 10+ blocks clipboard reads from this unfocused service.
+        // Route through the invisible capture activity, which takes window
+        // focus, saves the clip, then sends ACTION_SHOW_POPUP back here.
+        val captureIntent = Intent(this, ClipboardCaptureActivity::class.java).apply {
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                    Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+            )
+        }
+        runCatching { startActivity(captureIntent) }
+            .onFailure { error ->
+                Log.e(TAG, "Could not start clipboard capture activity", error)
+                showPopup()
             }
-        }
     }
 
     private fun showPopup() {
@@ -477,7 +498,7 @@ class FloatingOverlayService : Service() {
         manager.createNotificationChannel(channel)
     }
 
-    private fun startForegroundCompat() {
+    private fun startForegroundCompat(): Boolean {
         val openAppIntent = PendingIntent.getActivity(
             this,
             REQUEST_OPEN_APP,
@@ -510,15 +531,19 @@ class FloatingOverlayService : Service() {
             )
             .build()
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            )
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(
+                    NOTIFICATION_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                )
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+        }.onFailure { error ->
+            Log.e(TAG, "startForeground failed", error)
+        }.isSuccess
     }
 
     private fun removeViewSafely(view: View?) {
@@ -535,7 +560,9 @@ class FloatingOverlayService : Service() {
     }
 
     companion object {
+        private const val TAG = "FloatClip"
         private const val ACTION_STOP = "com.floatclip.app.action.STOP"
+        private const val ACTION_SHOW_POPUP = "com.floatclip.app.action.SHOW_POPUP"
         private const val ACTION_UPDATE_SETTINGS =
             "com.floatclip.app.action.UPDATE_SETTINGS"
         private const val NOTIFICATION_CHANNEL_ID = "floatclip_bubble"
@@ -556,6 +583,13 @@ class FloatingOverlayService : Service() {
             // not running, Android may briefly create it only to stop it.
             runCatching { context.startService(intent) }
                 .onFailure { context.stopService(intent) }
+        }
+
+        fun showPopup(context: Context) {
+            val intent = Intent(context, FloatingOverlayService::class.java)
+                .setAction(ACTION_SHOW_POPUP)
+            runCatching { context.startService(intent) }
+                .onFailure { ContextCompat.startForegroundService(context, intent) }
         }
 
         fun updateSettings(context: Context) {
