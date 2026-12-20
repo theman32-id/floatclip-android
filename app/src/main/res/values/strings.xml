@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">FloatClip</string>
+    <string name="notification_channel_name">FloatClip bubble</string>
+    <string name="notification_channel_description">Keeps the FloatClip floating bubble running.</string>
+    <string name="notification_title">FloatClip is floating</string>
+    <string name="notification_text">Tap the bubble to open clipboard, snippets, and scratchpad.</string>
+    <string name="notification_stop">Stop</string>
+</resources>
