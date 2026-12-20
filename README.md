@@ -54,10 +54,11 @@ from the main screen while the bubble is running.
 
 ## Android clipboard limitation
 
-Android 10 and newer restrict clipboard reads by background apps. FloatClip
-attempts to capture the current clipboard whenever the floating panel opens.
-The main screen also provides **Capture clipboard now**, which is the most
-reliable capture path on devices with stricter OEM clipboard policies.
+Android 10 and newer restrict clipboard reads by background apps: only the
+focused app or the default keyboard may read the clipboard. When the bubble
+is tapped, FloatClip briefly opens an invisible capture activity to take
+window focus, saves the current text clip, then shows the floating panel.
+The main screen also provides **Capture clipboard now**.
 
 ## Tech stack
 
