@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 @Database(
     entities = [ClipItem::class, SnippetItem::class],
@@ -43,12 +45,12 @@ class FloatClipRepository(context: Context) {
 
     fun observeSnippets() = dao.observeSnippets()
 
-    suspend fun captureClipboardText(rawText: String?): Boolean {
+    suspend fun captureClipboardText(rawText: String?): Boolean = writeMutex.withLock {
         val text = rawText?.trim().orEmpty()
-        if (text.isEmpty()) return false
+        if (text.isEmpty()) return@withLock false
 
         val existing = dao.findClipByText(text)
-        return if (existing == null) {
+        if (existing == null) {
             dao.insertClip(ClipItem(text = text)) != -1L
         } else {
             // Re-copying an older item makes it the newest item while
@@ -77,8 +79,8 @@ class FloatClipRepository(context: Context) {
 
     suspend fun deleteSnippet(item: SnippetItem) = dao.deleteSnippet(item)
 
-    suspend fun ensureSampleSnippets() {
-        if (dao.snippetCount() > 0) return
+    suspend fun ensureSampleSnippets() = writeMutex.withLock {
+        if (dao.snippetCount() > 0) return@withLock
 
         val now = System.currentTimeMillis()
         dao.insertSnippets(
@@ -105,5 +107,11 @@ class FloatClipRepository(context: Context) {
                 )
             )
         )
+    }
+
+    private companion object {
+        // Shared across repository instances (activity, service, capture
+        // activity) so capture/seed check-then-insert cannot race.
+        val writeMutex = Mutex()
     }
 }
