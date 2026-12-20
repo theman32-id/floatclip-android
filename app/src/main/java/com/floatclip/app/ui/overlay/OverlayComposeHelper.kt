@@ -40,21 +40,50 @@ class OverlayLifecycleOwner :
     override val savedStateRegistry: SavedStateRegistry
         get() = savedStateRegistryController.savedStateRegistry
 
+    init {
+        // SavedStateRegistryController requires performAttach() while the
+        // lifecycle is INITIALIZED, before performRestore(). Missing this
+        // breaks rememberSaveable-backed UI such as LazyColumn in overlays.
+        savedStateRegistryController.performAttach()
+    }
+
     fun onCreate() {
-        savedStateRegistryController.performRestore(null)
-        lifecycleRegistry.currentState = Lifecycle.State.CREATED
+        if (lifecycleRegistry.currentState == Lifecycle.State.INITIALIZED) {
+            savedStateRegistryController.performRestore(null)
+            lifecycleRegistry.currentState = Lifecycle.State.CREATED
+        }
     }
 
     fun onStart() {
-        lifecycleRegistry.currentState = Lifecycle.State.STARTED
+        if (lifecycleRegistry.currentState == Lifecycle.State.CREATED) {
+            lifecycleRegistry.currentState = Lifecycle.State.STARTED
+        }
     }
 
     fun onResume() {
-        lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+        if (lifecycleRegistry.currentState == Lifecycle.State.STARTED) {
+            lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+        }
+    }
+
+    fun onPause() {
+        if (lifecycleRegistry.currentState == Lifecycle.State.RESUMED) {
+            lifecycleRegistry.currentState = Lifecycle.State.STARTED
+        }
+    }
+
+    fun onStop() {
+        if (lifecycleRegistry.currentState == Lifecycle.State.STARTED) {
+            lifecycleRegistry.currentState = Lifecycle.State.CREATED
+        }
     }
 
     fun onDestroy() {
-        lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
+        onPause()
+        onStop()
+        if (lifecycleRegistry.currentState != Lifecycle.State.DESTROYED) {
+            lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
+        }
         viewModelStore.clear()
     }
 }
@@ -79,13 +108,14 @@ class OverlayComposeView(
         setViewTreeLifecycleOwner(lifecycleOwner)
         setViewTreeViewModelStoreOwner(lifecycleOwner)
         setViewTreeSavedStateRegistryOwner(lifecycleOwner)
+        // Restore saved state and reach CREATED before WindowManager attaches
+        // the view, so the first composition sees a complete owner.
+        lifecycleOwner.onCreate()
     }
 
     override fun onAttachedToWindow() {
+        lifecycleOwner.onCreate()
         super.onAttachedToWindow()
-        if (lifecycleOwner.lifecycle.currentState == Lifecycle.State.INITIALIZED) {
-            lifecycleOwner.onCreate()
-        }
         lifecycleOwner.onStart()
         lifecycleOwner.onResume()
     }
@@ -105,10 +135,10 @@ class OverlayComposeView(
     }
 
     fun destroy() {
-        disposeComposition()
-        if (lifecycleOwner.lifecycle.currentState != Lifecycle.State.DESTROYED) {
-            lifecycleOwner.onDestroy()
-        }
+        lifecycleOwner.onPause()
+        lifecycleOwner.onStop()
+        runCatching { disposeComposition() }
+        lifecycleOwner.onDestroy()
     }
 }
 
