@@ -1,7 +1,6 @@
 package com.floatclip.app
 
 import android.Manifest
-import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -63,6 +62,7 @@ import com.floatclip.app.data.FloatClipRepository
 import com.floatclip.app.service.FloatingOverlayService
 import com.floatclip.app.ui.theme.FloatClipAccent
 import com.floatclip.app.ui.theme.FloatClipTheme
+import com.floatclip.app.util.ClipboardTextReader
 import com.floatclip.app.util.FloatClipSettings
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -175,12 +175,7 @@ private fun FloatClipSetupScreen() {
     }
 
     fun captureClipboardNow() {
-        val clipboard = context.getSystemService(ClipboardManager::class.java)
-        val text = clipboard?.primaryClip
-            ?.takeIf { it.itemCount > 0 }
-            ?.getItemAt(0)
-            ?.coerceToText(context)
-            ?.toString()
+        val text = ClipboardTextReader.readText(context)
 
         if (text.isNullOrBlank()) {
             Toast.makeText(
